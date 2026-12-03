@@ -85,12 +85,28 @@ here is an `INFRA` result, not a proof failure — never feed it back to the mod
 Judging on the first output line reports the wrong cause; pick the first line that
 matches `error:` or an infra pattern instead.
 
-## 6. `native_decide` is not kernel-pure
+## 6. `native_decide` is not kernel-pure, and its axiom has no fixed name
 
-`native_decide` compiles and runs code, and the result is trusted via
-`Lean.ofReduceBool`. `#print axioms` then shows that axiom and the default judge
-rejects it. That is intentional: it is an L2 result. If you accept the tradeoff:
-`--allow-axioms Lean.ofReduceBool`.
+`native_decide` compiles and runs code, and the result is trusted by a generated
+axiom. `#print axioms` then shows it and the default judge rejects it. That is
+intentional: it is an L2 result.
+
+The axiom is **generated per declaration**, so its name is not stable. On
+Lean 4.36 a theorem called `target` yields:
+
+```
+'target' depends on axioms: [target._native.native_decide.ax_1_1]
+```
+
+Older notes said to pass `--allow-axioms Lean.ofReduceBool`; that name does not
+appear on 4.36 and the flag silently fails to match. Use:
+
+```powershell
+python $L verify --project <项目> --allow-native-decide <证明.lean>
+```
+
+which whitelists the glob `*native_decide.ax_*`. `--allow-axioms` also accepts
+globs, e.g. `--allow-axioms "MyLemma.ax_*"`.
 
 ## 7. `#print axioms` has two shapes
 
@@ -112,11 +128,151 @@ file.
 `deepseek-flash` (and similar reasoners) spend the token budget on
 `reasoning_content`; with `max_tokens=2048` you get `finish_reason=length` and an
 empty `content`. Give 8192 and a lower reasoning effort (`reasoning_effort=low`),
-or drop the parameter if the endpoint 400s on it.
+or drop the parameter if the endpoint 400s on it. Two consecutive empty replies
+are now terminal for that problem — see §28.
 
-## 10. Splicing a candidate proof: dedent first, then indent once
+## 10. Splicing a candidate proof: dedent first, then re-indent to the hole
 
 Models return blocks with their own relative indentation. Inserting them under
 `by` without `textwrap.dedent` first makes the second tactic a parameter of the
-first (`simp [fib] omega` → parse error). Dedent the whole block, then add a
-uniform two spaces.
+first (`simp [fib] omega` → parse error). Dedent the whole block, then add the
+**hole's own leading whitespace** — a hard-coded two spaces breaks any theorem
+that is itself indented (e.g. a declaration inside an indented `section`), and
+the correct proof is then rejected with `unexpected identifier; expected command`.
+
+## 11. `#print axioms` only resolves inside the theorem's namespace
+
+```lean
+namespace Foo
+theorem target : True := by trivial
+end Foo
+
+#print axioms target      -- error: unknown identifier 'target'
+```
+
+The audit line has to re-open the enclosing namespaces:
+
+```lean
+namespace Foo
+#print axioms target
+end Foo
+```
+
+`leanloop.py` scans the `namespace` / `section` stack at the declaration and
+emits the audit block inside it. Without that, every namespaced theorem looks
+like a compile error no matter how correct the proof is.
+
+---
+
+## 17. `lake env` is not free
+
+`lake env` cold-starts Lake and can wait on the project lock. Putting it on the
+hot path (once per compile) turned a 1 s timeout test into 35 s. Ask for
+`LEAN_PATH` **lazily**: compile normally, and only when the output says
+`unknown module prefix` probe once, cache the value, and retry exactly once.
+
+Also: this skill's `scripts/leanloop.py` was rewritten by two sessions an hour
+apart, each silently reverting the other's fixes; the installed file ended up
+38 KB while the 48-case suite could only satisfy 13 cases. Record
+`Get-FileHash` before editing and after installing, and confirm the bytes you
+tested are the bytes on disk.
+
+## 18. A timeout must kill the process tree, not just `lake`
+
+`subprocess.run(timeout=...)` kills `lake`; `lean` is its child and keeps 1–2 GB
+of Mathlib resident. A few timeouts on a 32 GB box look exactly like an OOM
+later. Start the child in its own group (`CREATE_NEW_PROCESS_GROUP` /
+`start_new_session=True`) and on timeout run `taskkill /T /F` (or `killpg`).
+`TIMEOUT` is its own verdict: neither a wrong proof nor a broken environment, so
+never feed it back as a compile error and never let it abort the batch.
+
+## 19. An audit line can be planted earlier in the file
+
+A statement file may already contain `#print axioms other` (reproducing a paper,
+or a leftover from a previous problem). Reading the first axiom line then judges
+the wrong declaration, and `native_decide` slips through as PASS. Two rules:
+
+- keep only reports naming the target (bare or namespace-qualified), and
+- make the **last** report authoritative: `splice` appends its own audit after
+  the statement and the candidate, and `verify` re-audits in a private copy.
+  Never skip the append just because the text already contains a `#print`.
+
+`sorryAx` is never whitelisted, even if a user passes it to `--allow-axioms`.
+
+## 20. Parallel budget accounting is not "check, then spend"
+
+With `--jobs N`, a plain `if spent >= budget` lets N workers each start an
+expensive call past the cap. Reserve a conservative upper bound per call under a
+lock (input bytes as a token upper bound + `max_tokens` at the output price),
+shrink `max_tokens` when the remainder is small, and settle the reservation with
+the usage the server reports. Zero-priced local endpoints must still run at
+`--budget 0`.
+
+## 21. `--resume` is a scheduler hint, not a verdict
+
+`CACHED` only means `proofs/<problem>.lean` exists. The file may have been
+edited, or produced under another toolchain. Re-run `verify --expect` before any
+submission; treat `CACHED` as "not attempted this run", never as `PASS`.
+
+## 22. Run IDs must not be seconds
+
+Two runs of the same problem started within the same second overwrite
+`attempts/<problem>/` and `logs/cost_*.csv`, destroying the earlier attempt's
+audit trail. Use a microsecond run id and write attempts under
+`attempts/<run_id>/<problem>/`.
+
+## 23. Host file policy may block deletes
+
+Corporate EDR / sandbox file guards intercept `unlink` and `os.replace` (they
+see the replace as a delete). Measured here: a 10 s block, then the Python
+process exited `0xFFFFFFFF` with no diagnostic, which a judge honestly reports as
+INFRA — but the batch dies. Write in place and `fsync` instead of temp-file +
+replace, and make cleanup best-effort (`try_unlink` swallows every exception).
+
+## 24. "Timeout" must not exit 1
+
+`verify` used to fold TIMEOUT/INFRA into the same exit 1 as a wrong proof, so CI
+could not tell "your proof is bad" from "the box is too slow" — and the exit-code
+table in SKILL.md promised 3. Measured on a deliberately exponential `decide`
+(`slowFib 30`): judge returned TIMEOUT in 3.5 s and the process tree was gone, but
+the CLI returned 1. Keep 1 for MISMATCH/ERROR/OPEN, 3 for toolchain missing,
+manifest missing, TIMEOUT and INFRA; pin both with a mock-lake regression.
+
+## 25. Git missing from PATH turns Mathlib compiles into fake INFRA
+
+Lake shells out to `git` while loading a package that has git dependencies. Here
+Git lived at `C:\Program Files\Git\cmd` but was absent from PATH, so every
+`lake env lean` inside a Mathlib project died with `failed to execute 'git': no
+such file or directory (error code: 4058)` — an honest INFRA that blocks the whole
+run. `lean_env` now prepends the usual Windows Git locations when `git` cannot be
+resolved. Keep that repair; never read this failure as a bad proof.
+
+## 26. elan may be a junction onto a removable drive
+
+`C:\Users\<user>\.elan` was a junction to `F:\_from_D\C盘搬运\.elan`. When F:
+dropped, `~/.elan/bin/lake.exe` disappeared mid-session and `Test-Path` started
+returning False, while `D:\lean4\elan\bin\lake.exe` still had all three
+toolchains. `find_lake` already falls back to the D: install, which is why the
+loop kept working. Check `elan toolchain list` on the fallback before blaming
+the toolchain.
+
+## 27. Big-operator `in` notation may not parse
+
+In Mathlib for Lean 4.37.0-rc1, `∑ i in Finset.range n, i` fails with
+`unexpected token 'in'; expected ','`; `∑ i ∈ Finset.range n, i` and
+`Finset.sum (Finset.range n) fun i => i` both compile. A statement that does not
+parse is a fixture bug, not a model failure — compile the bare statement with
+`sorry` before spending any API calls.
+
+## 28. Empty content with tok_out == max_tokens means reasoning ate the budget
+
+On a hard problem (`∑ 1/(i+1) ≤ 1 + Nat.log 2 n`) the backend returned empty
+`content` five times; the CSV showed `tok_out` exactly 8192 every time. Raising
+`--max-tokens 16384` produced empty content again, at exactly 16384 output
+tokens — double the cost, no tactic. A prompt that says "reply with only the
+tactic block" changes nothing: the model never reaches the answer.
+
+Treat two consecutive EMPTY replies as terminal for that problem (`OPEN`, exit
+code 1) instead of burning the remaining budget; measured $0.0099 vs $0.0229 for
+five attempts. Lower `--reasoning-effort`, pick a non-reasoning model, or split
+the problem instead of raising the ceiling.
