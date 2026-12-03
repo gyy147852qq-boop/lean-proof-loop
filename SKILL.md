@@ -52,8 +52,6 @@ theorem target (n : Nat) : n + 0 = n := by
 - 多道题各自命名时，可在文件顶部写 `-- @target <名字>`；也可用 `--target <名字>` 显式指定。
 - 多个洞且未指定目标会直接报错，不会猜一个定理去审计。
 - 命题必须原样保留平台语句。模型只替换洞，不允许新增 import、axiom 或新声明。
-- 出题前先用 `lake env lean` 编译一遍带 `sorry` 的题面：题面语法错误会被 `run` 当成候选错误，
-  白白消耗 API 调用。
 
 ## 判定、重试与退出码
 
@@ -62,7 +60,7 @@ theorem target (n : Nat) : n + 0 = n := by
 | `PASS` | 内核通过 + 目标公理干净 | 原子写入 `proofs/` |
 | `LOGIC` | 候选证明错误 | 保留完整错误块和目标上下文，回灌后重试 |
 | `REPEAT` | 模型逐字重复已有候选 | 跳过 Lean 编译，要求换策略 |
-| `EMPTY` | 后端没有返回 tactic block | 跳过无效编译；连续两次即判 `OPEN` |
+| `EMPTY` | 后端没有返回 tactic block | 跳过无效编译，提示调整输出/token |
 | `TIMEOUT` | 编译超时 | 杀死 Lake/Lean 整棵进程树，不回灌为证明错误 |
 | `INFRA` | OOM、manifest、工具链、依赖或进程异常 | 不当作证明错误；连续两次环境故障后 abort |
 | `BACKEND` | API、鉴权、网络或响应格式错误 | 停止批次，先修后端 |
@@ -166,7 +164,7 @@ python "$SKILL\scripts\test_leanloop.py"     # 56 项：mock 端到端 + 文本/
 python $L selftest --project <Lean项目>       # 12 项：真实 Lean 内核对抗验收
 ```
 
-- `references/lean-pitfalls.md`：manifest、Mathlib OOM、公理、进程树超时、错误回灌等 28 条实测坑。
+- `references/lean-pitfalls.md`：manifest、Mathlib OOM、公理、进程树超时、错误回灌等实测坑。
 - `references/bounty-pools.md`：悬赏验收方式、成本、提交清单和选题边界。
 
 ## 边界（必须对用户说清楚）
