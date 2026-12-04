@@ -95,6 +95,13 @@ theorem target (n m : Nat) (h : n ≤ m) : n + (m - n) = m := by
 - 环境故障：坏工具链 → `INFRA` + exit 3；编译超时 → 杀进程树 + exit 3，不重试、不回灌模型
 - Mathlib：官方缓存 9165 个文件约 6.5 分钟；24 线程构建 62.5 GB commit 直接 `0xC0000017`，8 线程稳定
 
+并行与持续验证（实测）：
+
+- `--jobs 2` 跑三道 Mathlib 题：3/3 首轮解出，共 $0.000927；两个冷启动 compile 同时约 118 s，第三个等空闲 worker 后 48 s；随后 `verify` 3/3 通过
+- 共享预算账本在并行下生效；注意 CSV 的 `cum_usd` 按完成顺序刷新，会非单调，看 JSON 里的 `spent_usd`
+- GitHub Actions 在 `windows-latest` 与 `ubuntu-latest` 上跑 56 项回归（mock lake，不需要 Lean）
+- 硬题重跑（调和级数上界）：第 1 轮回灌后暴露真缺口——它把 `harmonic_eq_sum_Icc` 猜成了 `harmonic_eq_sum_range`；两轮空响应即停，$0.0120 收工
+
 ## 目录
 
 ```
@@ -102,9 +109,10 @@ SKILL.md                     给 agent 的使用说明
 scripts/leanloop.py          new / doctor / prepare / run / verify / selftest
 scripts/test_leanloop.py     56 项离线回归（mock 后端，不需要 Lean）
 scripts/build_mathlib.ps1    Mathlib 编译：jobs 自适应 + 内存采样 + OOM 自动降档
-references/lean-pitfalls.md  28 条实际踩过的坑
+references/lean-pitfalls.md  30 条实际踩过的坑
 references/bounty-pools.md   池子、真实成功率、提交清单、怎么挑题
 assets/problem_template.lean 题目模板
+.github/workflows/           CI：两个平台跑同一套回归
 ```
 
 ## 它不解决什么
