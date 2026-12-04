@@ -1,0 +1,34 @@
+name: regression
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  regression:
+    name: offline regression (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            python: python
+          - os: ubuntu-latest
+            python: python3
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Mock `lake`, so no Lean toolchain is required: this is the part that
+      # rots silently (hole detection, splicing, audit parsing, verdicts,
+      # budget ledger, timeout handling, resume).
+      - name: 56-case regression
+        run: ${{ matrix.python }} scripts/test_leanloop.py
+
+      - name: CLI smoke
+        run: ${{ matrix.python }} scripts/leanloop.py --help
