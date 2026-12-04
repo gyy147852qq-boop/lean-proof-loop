@@ -200,6 +200,7 @@ class TestFeedback(unittest.TestCase):
     def test_diagnose(self):
         self.assertIn("goal", L.diagnose("error: unsolved goals"))
         self.assertIn("scope", L.diagnose("unknown identifier 'x'"))
+        self.assertIn("exact?", L.diagnose("unknown identifier 'harmonic_le_one_add_logb'"))
 
 
 class TestStripComments(unittest.TestCase):
