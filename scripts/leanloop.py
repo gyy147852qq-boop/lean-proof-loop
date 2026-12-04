@@ -84,6 +84,8 @@ Rules:
 - Do not add imports, axioms, or new declarations. Keep every identifier the file defines.
 - Use only what the imports already in the file make available.
 - Prefer short, robust tactic scripts over clever long ones.
+- Never invent a lemma name. If a name is not certain, let Lean find it with
+  `exact?`, `apply?`, `simp?` or `rw?`, then use the name Lean prints.
 - If a previous candidate is repeated in the feedback, return a materially different proof."""
 
 
@@ -570,7 +572,10 @@ def diagnose(out):
     if "unsolved goals" in low:
         return "goal: solve every remaining goal; inspect the local context and target."
     if "unknown identifier" in low or "unknown constant" in low:
-        return "scope: use identifiers visible under the existing imports and namespace."
+        return ("scope: use identifiers visible under the existing imports and namespace. "
+                "If it looks like a Mathlib lemma recalled from memory, it may not exist: "
+                "do not guess another spelling — run `exact?`, `apply?` or `simp?` and use the "
+                "name Lean prints.")
     if "failed to synthesize" in low or "typeclass" in low:
         return "typeclass: supply the missing instance or avoid the offending tactic."
     if "tactic" in low and "failed" in low:
