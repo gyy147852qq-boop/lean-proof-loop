@@ -276,3 +276,42 @@ Treat two consecutive EMPTY replies as terminal for that problem (`OPEN`, exit
 code 1) instead of burning the remaining budget; measured $0.0099 vs $0.0229 for
 five attempts. Lower `--reasoning-effort`, pick a non-reasoning model, or split
 the problem instead of raising the ceiling.
+
+## 29. `--jobs` makes the CSV `cum_usd` column non-monotonic
+
+Three Mathlib problems with `--jobs 2` on a box with ~6.5 GB physically free:
+3/3 solved on the first attempt, $0.000927, no INFRA. Two cold `lake env lean`
+starts overlapped (~118 s each); the third problem waited for a free worker and
+then compiled in 48 s on a warm page cache. `verify` re-accepted all three
+(42 s / 39 s / 89 s).
+
+Two things to know when reading the artifacts:
+
+- `cum_usd` is the global running total behind one lock. Rows flush in
+  completion order, so the column can go **down** between consecutive lines
+  (M01 settled after M02 but printed first: 0.000408 then 0.000109). Never
+  assert monotonicity; compare the final `spent_usd` in the JSON summary.
+- The per-call reservation is what stops N workers from overshooting
+  `--budget`. At 8192 reserved output tokens per call, a $0.05 cap covers three
+  short problems but refuses the fourth if the first three stall at the ceiling.
+  Size the cap as `jobs x max_iter x max_tokens`, not as the expected spend.
+
+## 30. The missing piece is often a *bridge* lemma, not a name
+
+Re-ran the harmonic upper bound
+(`∑ x ∈ Finset.range n, (↑x + 1)⁻¹ ≤ 1 + ↑(Nat.log 2 n)`) with the "never invent
+a lemma name" rule in the prompt. Round 1 still wrote
+`rw [harmonic_eq_sum_range]`; Lean answered `Unknown identifier`.
+
+Mathlib's real bridge is
+`harmonic_eq_sum_Icc : harmonic n = ∑ i ∈ Finset.Icc 1 n, (↑i)⁻¹`
+(`NumberTheory/Harmonic/Bounds.lean:19`), and the statement also has to compare
+`Nat.log 2 n` with `Real.log n`. So `exact?` would not have rescued that round
+either: the goal is a sum inequality and the missing step is a reindexing plus a
+cast/log comparison — not a single lemma lookup.
+
+A prompt rule can stop Lean from *trusting* a fabricated name; it cannot supply
+library knowledge. That gap is retrieval (loogle, or a `#check` probe over
+candidate names), not prompting. Rounds 2 and 3 of that run returned empty
+`content` with `tok_out` exactly 8192, so the two-empty rule fired and the problem
+closed at $0.0120 instead of $0.0229.
